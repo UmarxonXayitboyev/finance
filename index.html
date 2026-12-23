@@ -29,7 +29,7 @@ body{margin:0;background:var(--bg);color:#fff;font-family:Manrope,system-ui,sans
 .tile .m{font:800 22px Unbounded,sans-serif}.tile .l{font-weight:800;font-size:14px}
 .tile.on{box-shadow:0 0 0 3px var(--bg),0 0 0 5px #fff;transform:translateY(-2px)}
 .tile:active{transform:scale(.95)}
-.amt{display:flex;align-items:baseline;gap:6px;justify-content:flex-end;flex:1}
+.amt{display:flex;min-width:0;align-items:baseline;gap:6px;justify-content:flex-end;flex:1}
 .amt input{width:100%;background:transparent;border:0;color:#fff;font:800 30px Manrope,sans-serif;text-align:right;outline:none;padding:0}
 .btns4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.btns3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .ob{height:44px;border-radius:14px;border:1px solid var(--line);background:transparent;color:#fff;font:700 14px Manrope,sans-serif}
@@ -66,7 +66,10 @@ body{margin:0;background:var(--bg);color:#fff;font-family:Manrope,system-ui,sans
       <span style="font-weight:700;font-size:13px">На руках <span id="cashDate"></span></span>
       <span class="h" style="font-size:36px;letter-spacing:-1px" id="cash">—</span>
       <span style="font-weight:700;font-size:14px" id="payday">—</span>
+      <div id="perDay" style="margin-top:6px;background:#121214;color:var(--lime);border-radius:14px;padding:10px 12px;font-weight:800;font-size:15px;display:none"></div>
     </div>
+    <div class="sec">Лимиты на неделю</div>
+    <div class="card" id="limits"><div class="empty">—</div></div>
     <div class="grid2">
       <div class="stat"><span class="mut">Доход за месяц</span><b id="mInc" style="color:var(--lime)">—</b></div>
       <div class="stat"><span class="mut">Расход за месяц</span><b id="mExp" style="color:var(--red)">—</b></div>
@@ -84,8 +87,9 @@ body{margin:0;background:var(--bg);color:#fff;font-family:Manrope,system-ui,sans
     <div class="h" style="font-size:24px">Записать</div>
     <div class="seg"><button id="bExp" class="on">Расход</button><button id="bInc">Доход</button></div>
     <div class="tiles" id="tiles"></div>
+    <div class="card" id="debtPick" style="display:none"><span class="mut">Какой долг гасите?</span><div id="debtList" style="display:flex;flex-wrap:wrap;gap:8px"></div></div>
     <div class="card">
-      <div class="row"><span class="mut" id="catName">Бензин</span>
+      <div class="row"><span class="mut" id="catName" style="max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Бензин</span>
         <label class="amt"><input id="amt" inputmode="numeric" placeholder="0" aria-label="Сумма"><span class="mut">сум</span></label></div>
       <div class="btns4">
         <button class="ob" data-q="10000">+10к</button><button class="ob" data-q="50000">+50к</button><button class="ob" data-q="100000">+100к</button><button class="ob" data-q="-10000">−10к</button>
@@ -179,10 +183,34 @@ function drawTiles() {
     b.className = 'tile' + (l === st.cat ? ' on' : '');
     b.style.background = COLORS[i]; b.style.animationDelay = (i * 0.05) + 's';
     b.innerHTML = '<span class="m">' + m + '</span><span class="l">' + l + '</span>';
-    b.onclick = () => { st.cat = l; haptic(); drawTiles(); };
+    b.onclick = () => { st.cat = l; st.debt = null; haptic(); drawTiles(); };
     $('tiles').appendChild(b);
   });
-  $('catName').textContent = st.cat;
+  $('catName').textContent = st.debt ? st.debt.replace(/\s*\(.*\)/, '') : st.cat;
+  drawDebts();
+}
+let DATA = null;
+try { DATA = JSON.parse(localStorage.getItem('last') || 'null'); } catch (e) {}
+function drawDebts() {
+  const show = st.type === 'exp' && st.cat === 'Кредит';
+  $('debtPick').style.display = show ? 'flex' : 'none';
+  if (!show) return;
+  const list = (DATA && DATA.debts) || [];
+  $('debtList').innerHTML = '';
+  if (!list.length) { $('debtList').innerHTML = '<span class="empty">Список долгов загрузится с главной</span>'; return; }
+  list.forEach(dv => {
+    const b = document.createElement('button');
+    b.className = 'ob' + (st.debt === dv.who ? ' on' : '');
+    b.style.cssText = 'height:auto;min-height:44px;padding:8px 12px;text-align:left';
+    b.textContent = dv.who.replace(/\s*\(.*\)/, '') + (dv.month ? ' · ' + short(dv.month) : '');
+    b.onclick = () => {
+      st.debt = dv.who; haptic();
+      if (dv.month && !amtVal()) $('amt').value = fmt(dv.month);
+      if (!$('desc').value) $('desc').value = 'Платёж: ' + dv.who.replace(/\s*\(.*\)/, '');
+      drawTiles();
+    };
+    $('debtList').appendChild(b);
+  });
 }
 function setType(t) {
   st.type = t; st.cat = CATS[t][0][0];
@@ -204,6 +232,7 @@ function showQueue() { const n = Q.get().length; $('queue').textContent = n ? '�
 async function send(op) {
   const r = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ initData }, op)) });
   const j = await r.json(); if (!j.ok) throw new Error(j.error || 'err');
+  return j;
 }
 async function flush() {
   let q = Q.get();
@@ -213,9 +242,10 @@ async function flush() {
 $('go').onclick = async () => {
   const amount = amtVal();
   if (!amount) { toast('Введите сумму'); notify('error'); return; }
-  const op = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), type: st.type, category: st.cat, desc: $('desc').value.trim() || st.cat, amount, method: st.method, date: dateStr(st.back) };
+  if (st.type === 'exp' && st.cat === 'Кредит' && !st.debt && DATA && DATA.debts && DATA.debts.length) { toast('Выберите, какой долг гасите'); notify('error'); return; }
+  const op = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), type: st.type, category: st.cat, desc: $('desc').value.trim() || st.cat, amount, method: st.method, date: dateStr(st.back), debtWho: st.type === 'exp' && st.cat === 'Кредит' ? st.debt : null };
   $('go').disabled = true;
-  try { await send(op); toast('✓ Записано: ' + fmt(amount) + ' сум'); notify('success'); load(); }
+  try { const j = await send(op); toast('✓ Записано: ' + fmt(amount) + ' сум'); if (j.msg) setTimeout(() => toast(j.msg), 2000); notify('success'); st.debt = null; drawTiles(); load(); }
   catch (e) { if (e.message === 'auth') toast('Нет доступа'); else { const q = Q.get(); q.push(op); Q.set(q); toast('Нет сети — отправлю позже'); } }
   $('go').disabled = false; $('amt').value = ''; $('desc').value = ''; showQueue();
 };
@@ -235,6 +265,18 @@ function render(d) {
   $('cash').textContent = d.cash == null ? '—' : fmt(d.cash) + ' сум';
   $('cashDate').textContent = d.cashDate ? '(отсчёт от ' + d.cashDate.slice(0, 5) + ')' : '';
   $('payday').textContent = 'До зарплаты ' + pd.days + ' дн. · ' + pd.label;
+  if (d.perDay != null) {
+    $('perDay').style.display = 'block';
+    $('perDay').style.color = d.shortBy > 0 ? 'var(--red)' : 'var(--lime)';
+    $('perDay').textContent = d.shortBy > 0
+      ? '⚠️ До зарплаты не хватает ' + fmt(d.shortBy) + ' сум на обязательные'
+      : 'Можно тратить сегодня: ' + fmt(d.perDay) + ' сум' + (d.todayExp ? ' · уже ' + fmt(d.todayExp) : '');
+  }
+  $('limits').innerHTML = (d.limits || []).map((l, i) => {
+    const pct = l.spent / l.limit * 100, over = l.spent > l.limit;
+    return '<div style="display:flex;flex-direction:column;gap:6px"><div class="row" style="font-size:14px"><span style="font-weight:700">' + esc(l.cat) + '</span><span class="mut" style="' + (over ? 'color:var(--red)' : '') + '">' + fmt(l.spent) + ' / ' + fmt(l.limit) + '</span></div>' +
+      '<div class="bar"><i style="width:' + Math.max(3, Math.min(100, pct)) + '%;background:' + (over ? 'var(--red)' : pct > 80 ? 'var(--org)' : COLORS[i + 1]) + '"></i></div></div>';
+  }).join('') || '<div class="empty">—</div>';
   $('mInc').textContent = '+' + short(d.month.inc); $('mExp').textContent = '−' + short(d.month.exp);
 
   const t = key(d.today);
@@ -273,7 +315,7 @@ async function load() {
     const d = await r.json();
     if (!d.ok) { $('homePay').innerHTML = '<div class="empty">' + (d.error === 'auth' ? 'Нет доступа: откройте приложение из своего бота' : 'Ошибка: ' + esc(d.error)) + '</div>'; return; }
     try { localStorage.setItem('last', JSON.stringify(d)); } catch (e) {}
-    render(d);
+    DATA = d; render(d); drawDebts();
   } catch (e) {
     try { const c = JSON.parse(localStorage.getItem('last') || 'null'); if (c) { render(c); toast('Нет сети — показаны прошлые данные'); } } catch (x) {}
   }
